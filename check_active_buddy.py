@@ -15,7 +15,8 @@ new Env('WorkBuddy活跃猫猫检查');
 在青龙订阅里与签到脚本同仓使用；时区 Asia/Shanghai，签到前 10 分钟各查一次。
 环境变量：
   WB_ACCESS_TOKEN（必填）
-  FEISHU_WEBHOOK （可选，仅在未确认有活跃猫猫时推送提醒，避免刷屏）
+  PUSHPLUS_TOKEN（可选，PushPlus 微信推送；与 GLaDOS 脚本共用）
+  FEISHU_WEBHOOK （可选，飞书机器人推送；仅未确认有活跃猫猫时推送，避免刷屏）
   WB_ENDPOINT    （可选，默认 https://copilot.tencent.com）
 """
 
@@ -127,9 +128,26 @@ def push_feishu(webhook, text):
         return False
 
 
+def push_pushplus(sckey, text):
+    payload = {"token": sckey, "title": "WorkBuddy 猫猫检查异常", "content": text, "template": "txt"}
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request("https://www.pushplus.plus/send", data=data, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15,
+                                    context=ssl.create_default_context()) as resp:
+            body = json.loads(resp.read().decode("utf-8", "replace"))
+            log("  [PushPlus] HTTP %s %s" % (resp.status, json.dumps(body, ensure_ascii=False)))
+            return body.get("code") == 200
+    except Exception as e:
+        log("  [PushPlus] 推送失败：%s: %s" % (type(e).__name__, e))
+        return False
+
+
 def main():
     token = os.environ.get("WB_ACCESS_TOKEN")
     webhook = os.environ.get("FEISHU_WEBHOOK")
+    sckey = os.environ.get("PUSHPLUS_TOKEN")
     endpoint = os.environ.get("WB_ENDPOINT") or DEFAULT_ENDPOINT
     if not token:
         log("缺少环境变量 WB_ACCESS_TOKEN")
@@ -224,8 +242,12 @@ def main():
         "state": state, "daily_limit_reached": daily_limit, "evidence": evidence,
     }, ensure_ascii=False))
 
-    if webhook and verdict != "ACTIVE":
-        push_feishu(webhook, "WorkBuddy 猫猫检查：%s\n%s" % (verdict, detail))
+    if verdict != "ACTIVE":
+        alert = "WorkBuddy 猫猫检查：%s\n%s" % (verdict, detail)
+        if sckey:
+            push_pushplus(sckey, alert)
+        elif webhook:
+            push_feishu(webhook, alert)
     return 0 if verdict == "ACTIVE" else 1
 
 
