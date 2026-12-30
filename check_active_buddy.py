@@ -6,10 +6,12 @@ cron: 0 8,14,20 * * *
 new Env('WorkBuddy活跃猫猫检查');
 
 只读检查 WorkBuddy 账号是否有活跃猫猫，不做任何写操作（不签到、不领礼、不派出）。
-依次查 /buddy/visible、/buddy/travel/status、/buddy/travel/config：
-  FEATURE_NOT_ENABLED = 服务端未对该账号开放猫猫功能（客户端不会出现入口）
-  NO_ACTIVE_BUDDY     = 功能开放但账号无活跃猫猫（buddy_id=0）
-  ACTIVE              = 确认有活跃猫猫
+依次查 /buddy/visible、/buddy/info、/buddy/travel/status、/buddy/travel/config：
+  FEATURE_NOT_ENABLED = 服务端未对该账号开放猫猫功能（buddy_visible=false）
+  NO_ACTIVE_BUDDY     = 功能开放但账号尚未领取 Buddy（has_buddy=false / buddy=null）
+  ACTIVE              = /buddy/info 返回有效 buddy（instance_id>0），可派旅行
+注意：/buddy/travel/status 的 buddy_id 是"当前旅行中"的猫猫，空闲(idle)时为 0，
+不能用来判断账号有没有猫；是否有猫以 /buddy/info 与 /buddy/visible 为准。
 在青龙订阅里与签到脚本同仓使用；时区 Asia/Shanghai，签到前 10 分钟各查一次。
 环境变量：
   WB_ACCESS_TOKEN（必填）
@@ -141,16 +143,24 @@ def main():
     }
     base = endpoint + "/v2/activity/growth/buddy"
 
-    log("=== 1/3 功能可见性 ===")
+    log("=== 1/4 功能可见性 ===")
     vcode, vbody = request(base + "/visible", headers)
     log("  HTTP %s %s" % (vcode, json.dumps(masked(vbody), ensure_ascii=False)))
     visible = unwrap(vbody)
 
-    log("=== 2/3 旅行状态 ===")
+    log("=== 2/4 我的 Buddy ===")
+    icode, ibody = request(base + "/info", headers)
+    log("  HTTP %s %s" % (icode, json.dumps(masked(ibody), ensure_ascii=False)))
+    info = unwrap(ibody)
+    owned = info.get("buddy") if isinstance(info, dict) else None
+    owned_id = owned.get("instance_id") if isinstance(owned, dict) else None
+    owned_name = owned.get("name") if isinstance(owned, dict) else None
+
+    log("=== 3/4 旅行状态 ===")
     scode, sbody = request(base + "/travel/status", headers)
     log("  HTTP %s %s" % (scode, json.dumps(masked(sbody), ensure_ascii=False)))
 
-    log("=== 3/3 目的地配置 ===")
+    log("=== 4/4 目的地配置 ===")
     kcode, kbody = request(base + "/travel/config", headers)
     config = unwrap(kbody)
     locs = config.get("locations") or [] if isinstance(config, dict) else []
@@ -159,54 +169,58 @@ def main():
     status = unwrap(sbody)
     state = status.get("state")
     daily_limit = status.get("daily_limit_reached")
-    buddy_id = status.get("buddy_id") if isinstance(status, dict) else None
-    has_buddy_field = isinstance(status, dict) and "buddy_id" in status
-    evidence = find_buddy_evidence(vbody, sbody, kbody)
+    evidence = find_buddy_evidence(vbody, ibody, sbody, kbody)
     log("  相关字段：" + (json.dumps(evidence, ensure_ascii=False) if evidence else "无"))
 
-    if vcode == CODE_NO_NETWORK or scode == CODE_NO_NETWORK or kcode == CODE_NO_NETWORK:
+    if CODE_NO_NETWORK in (vcode, icode, scode, kcode):
         verdict, detail = "NETWORK", "网络不可达，未取得猫猫状态"
-    elif vcode in (401, 403) or scode in (401, 403) or kcode in (401, 403):
-        verdict, detail = "AUTH", "认证被拒（HTTP %s/%s/%s），请重新导出 token" % (vcode, scode, kcode)
+    elif any(c in (401, 403) for c in (vcode, icode, scode, kcode)):
+        verdict, detail = "AUTH", "认证被拒（HTTP %s/%s/%s/%s），请重新导出 token" % (vcode, icode, scode, kcode)
     elif visible.get("buddy_visible") is False:
         verdict, detail = "FEATURE_NOT_ENABLED", (
             "服务端对该账号未开放猫猫功能（buddy_visible=false, has_buddy=%s）："
             "客户端不会出现成长中心/猫猫入口，也无法激活；签到本身不受影响"
             % visible.get("has_buddy")
         )
-    elif "no active buddy" in json.dumps({"s": sbody, "k": kbody}, ensure_ascii=False).lower():
+    elif "no active buddy" in json.dumps({"i": ibody, "s": sbody, "k": kbody}, ensure_ascii=False).lower():
         verdict, detail = "NO_ACTIVE_BUDDY", "服务端明确返回 no active buddy：账号没有活跃猫猫"
-    elif has_buddy_field and (buddy_id in (0, None, "", "0")):
+    elif owned_id:
+        verdict, detail = "ACTIVE", (
+            "buddy_id=%s（%s）：账号已领取活跃猫猫，旅行状态=%s"
+            % (owned_id, owned_name or "未命名", state)
+        )
+    elif visible.get("has_buddy") is False or (icode == 200 and owned is None):
         verdict, detail = "NO_ACTIVE_BUDDY", (
-            "buddy_id=%s：账号没有活跃猫猫，需在 WorkBuddy 客户端猫猫入口先领养/激活" % buddy_id
+            "功能已开放但尚未领取 Buddy（has_buddy=%s, buddy=null）："
+            "在 WorkBuddy 首页右下角黑色猫猫头像打开「成长计划」，完成任务后点「立即领取」"
+            % visible.get("has_buddy")
         )
     else:
         explicit_false = any(
             isinstance(v, bool) and not v and any(w in k.lower() for w in ("active", "buddy", "adopt", "owned"))
             for k, v in evidence
         )
-        if has_buddy_field and buddy_id:
-            verdict, detail = "ACTIVE", "buddy_id=%s：存在活跃猫猫" % buddy_id
+        if state in ("traveling", "arrived"):
+            verdict, detail = "ACTIVE", "旅行状态为 %s，说明存在活跃猫猫" % state
         elif explicit_false:
             verdict, detail = "NO_ACTIVE_BUDDY", "响应字段显示无活跃猫猫"
-        elif state in ("traveling", "arrived"):
-            verdict, detail = "ACTIVE", "旅行状态为 %s，说明存在活跃猫猫" % state
         elif state == "idle":
             verdict, detail = "UNKNOWN_IDLE", (
-                "status=idle 且未返回 buddy_id；idle 不代表一定有活跃猫猫，"
-                "若 depart 报 no active buddy，需在客户端猫猫入口确认是否已领养/激活"
+                "status=idle 且未确认已领取 Buddy；若 depart 报 no active buddy，"
+                "请在 WorkBuddy 首页右下角黑色猫猫头像打开「成长计划」领取"
             )
         else:
             verdict, detail = "UNKNOWN_STATE", "未识别的旅行状态：%s" % state
 
     log("=== 结论 ===")
     log("  %s：%s" % (verdict, detail))
-    log("  buddy_visible=%s has_buddy=%s state=%s daily_limit_reached=%s locations=%s"
-        % (visible.get("buddy_visible"), visible.get("has_buddy"), state, daily_limit,
+    log("  buddy_visible=%s has_buddy=%s buddy_id=%s state=%s daily_limit_reached=%s locations=%s"
+        % (visible.get("buddy_visible"), visible.get("has_buddy"), owned_id, state, daily_limit,
            len(config.get("locations") or []) if isinstance(config, dict) else "?"))
     print("RESULT_JSON " + json.dumps({
         "verdict": verdict, "detail": detail,
         "buddy_visible": visible.get("buddy_visible"), "has_buddy": visible.get("has_buddy"),
+        "buddy_id": owned_id, "buddy_name": owned_name,
         "state": state, "daily_limit_reached": daily_limit, "evidence": evidence,
     }, ensure_ascii=False))
 
