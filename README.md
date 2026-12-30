@@ -18,3 +18,10 @@ WorkBuddy「Buddy 加油站」每日签到 + 猫猫旅行，青龙面板订阅�
 ## 来源
 
 基于 https://github.com/FXmonkey/workbuddy_auto_checkin 的 `wb_auto.py`，仅加青龙订阅头与 CONFIG 区。
+
+## 活跃猫猫只读检查
+
+`check_active_buddy.py`：只读查询 `/buddy/travel/status` 与 `/buddy/travel/config`，不做任何写操作。
+- 头部自带 `cron: 0 8,14,20 * * *`（北京时间 08:00 / 14:00 / 20:00，签到前 10 分钟）
+- 判定 `buddy_id=0` → `NO_ACTIVE_BUDDY`（账号无活跃猫猫，需在 WorkBuddy 客户端成长中心领养/激活）
+- 仅在未确认有活跃猫猫时向 `FEISHU_WEBHOOK` 推提醒，避免刷屏
