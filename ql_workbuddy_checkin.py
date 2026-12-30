@@ -410,8 +410,8 @@ def main():
     if not token:
         log("缺少 WB_ACCESS_TOKEN（请在青龙环境变量或本文件 CONFIG 区填写；token 由本机 refresh_token.py 导出）")
         return 2
-    if not webhook:
-        log("缺少环境变量 FEISHU_WEBHOOK")
+
+    # FEISHU_WEBHOOK 为可选项：未配置时只写日志，结果见 RESULT_JSON 的 push 字段
 
     headers = {
         "Accept": "application/json",
