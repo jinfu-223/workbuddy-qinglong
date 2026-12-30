@@ -23,5 +23,5 @@ WorkBuddy「Buddy 加油站」每日签到 + 猫猫旅行，青龙面板订阅�
 
 `check_active_buddy.py`：只读查询 `/buddy/travel/status` 与 `/buddy/travel/config`，不做任何写操作。
 - 头部自带 `cron: 0 8,14,20 * * *`（北京时间 08:00 / 14:00 / 20:00，签到前 10 分钟）
-- 判定 `buddy_visible=false` → `FEATURE_NOT_ENABLED`（服务端未对该账号开放猫猫功能，客户端无入口）；`buddy_id=0` → `NO_ACTIVE_BUDDY`
+- 判定 `buddy_visible=false` → `FEATURE_NOT_ENABLED`；`/buddy/info` 的 `buddy=null` → `NO_ACTIVE_BUDDY`（首页右下角黑色猫猫头像打开「成长计划」领取）；有效 `instance_id` → `ACTIVE`。`/travel/status` 的 `buddy_id` 仅表示旅行中的猫猫，空闲时为 0，不作为是否有猫的依据
 - 仅在未确认有活跃猫猫时向 `FEISHU_WEBHOOK` 推提醒，避免刷屏
