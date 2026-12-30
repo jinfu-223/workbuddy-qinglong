@@ -23,7 +23,8 @@ new Env('Buddy加油站每日自动化');
 【凭证】
 青龙 -> 环境变量 -> 新建：
   WB_ACCESS_TOKEN  = 本机 refresh_token.py 导出的 token（有效期约 28 天）
-  FEISHU_WEBHOOK   = 飞书自定义机器人地址（可选，不填只打日志）
+  FEISHU_WEBHOOK   = 飞书自定义机器人地址（可选，个人版飞书建不了，可用 PushPlus）
+  PUSHPLUS_TOKEN   = PushPlus token（可选，微信推送；与 GLaDOS 脚本共用）
 也可以直接填下方 CONFIG 区，二选一；环境变量优先级更高。
 面板时区设 Asia/Shanghai：08:10 / 14:10 / 20:10，三次互为备份，脚本幂等。
 青龙容器没有 WorkBuddy 桌面登录态，token 必须在本机用 refresh_token.py 导出一次。
@@ -33,13 +34,16 @@ import os
 
 # ======================= CONFIG：不想配环境变量就填这里 =======================
 WB_ACCESS_TOKEN = ""   # 例如：填 refresh_token.py 输出的 token 字符串
-FEISHU_WEBHOOK = ""    # 例如：https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx
+FEISHU_WEBHOOK = ""    # 例如：https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx（可选）
+PUSHPLUS_TOKEN = ""    # PushPlus token（可选，微信推送；与 GLaDOS 脚本共用同一个）
 # ============================================================================
 
 if WB_ACCESS_TOKEN and not os.environ.get("WB_ACCESS_TOKEN"):
     os.environ["WB_ACCESS_TOKEN"] = WB_ACCESS_TOKEN
 if FEISHU_WEBHOOK and not os.environ.get("FEISHU_WEBHOOK"):
     os.environ["FEISHU_WEBHOOK"] = FEISHU_WEBHOOK
+if PUSHPLUS_TOKEN and not os.environ.get("PUSHPLUS_TOKEN"):
+    os.environ["PUSHPLUS_TOKEN"] = PUSHPLUS_TOKEN
 
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -337,6 +341,46 @@ def run_buddy(headers, endpoint):
 
 # ---------------------------------------------------------------- 飞书
 
+# ---------------------------------------------------------------- 推送
+
+def push_pushplus(sckey, title, checkin_line, buddy_line, overall_ok):
+    """PushPlus 微信推送，走 https://www.pushplus.plus/send。"""
+    payload = {
+        "token": sckey,
+        "title": "Buddy 加油站 · %s" % ("成功" if overall_ok else "部分失败"),
+        "content": "%s\n%s" % (checkin_line, buddy_line),
+        "template": "txt",
+    }
+    data = json.dumps(payload).encode("utf-8")
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            req = urllib.request.Request("https://www.pushplus.plus/send", data=data, method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=15, context=ssl.create_default_context()) as resp:
+                body = json.loads(resp.read().decode("utf-8", "replace"))
+                log("  [PushPlus] HTTP %s %s" % (resp.status, json.dumps(body, ensure_ascii=False)))
+                if body.get("code") == 200:
+                    return True, ""
+                return False, "PushPlus 返回码 %s：%s" % (body.get("code", "未知"), body.get("msg", ""))
+        except urllib.error.HTTPError as e:
+            if e.code >= 500 and attempt < MAX_RETRY:
+                log("  [PushPlus] HTTP %s，退避后重试（%d/%d）" % (e.code, attempt, MAX_RETRY))
+                time.sleep(2.0 * attempt)
+                continue
+            if e.code >= 500:
+                return False, "重试 %d 次后仍 HTTP %s" % (MAX_RETRY, e.code)
+            return False, "HTTP %s" % e.code
+        except Exception as e:
+            if attempt < MAX_RETRY:
+                log("  [PushPlus] 请求异常，退避后重试（%d/%d）：%s: %s"
+                    % (attempt, MAX_RETRY, type(e).__name__, e))
+                time.sleep(2.0 * attempt)
+                continue
+            return False, "重试 %d 次后仍异常：%s: %s" % (MAX_RETRY, type(e).__name__, e)
+
+
 def push_feishu(webhook, title, checkin_line, buddy_line, overall_ok):
     """推送到飞书自定义机器人。返回 (ok, reason)。
 
@@ -405,13 +449,14 @@ def push_feishu(webhook, title, checkin_line, buddy_line, overall_ok):
 def main():
     token = os.environ.get("WB_ACCESS_TOKEN")
     webhook = os.environ.get("FEISHU_WEBHOOK")
+    sckey = os.environ.get("PUSHPLUS_TOKEN")
     endpoint = os.environ.get("WB_ENDPOINT") or DEFAULT_ENDPOINT
 
     if not token:
         log("缺少 WB_ACCESS_TOKEN（请在青龙环境变量或本文件 CONFIG 区填写；token 由本机 refresh_token.py 导出）")
         return 2
 
-    # FEISHU_WEBHOOK 为可选项：未配置时只写日志，结果见 RESULT_JSON 的 push 字段
+    # FEISHU_WEBHOOK / PUSHPLUS_TOKEN 均为可选：未配置时只写日志，结果见 RESULT_JSON 的 push 字段
 
     headers = {
         "Accept": "application/json",
@@ -438,8 +483,10 @@ def main():
     buddy_line = ("🐱 " + buddy.get("report", "")) if buddy.get("report") else "🐱 无结论"
 
     # 推送状态与业务结论分开呈现：失败原因可诊断，但不污染签到结论
-    push_ok, push_reason = None, "未配置（缺少 FEISHU_WEBHOOK，本次不推送）"
-    if webhook:
+    push_ok, push_reason = None, "未配置（FEISHU_WEBHOOK / PUSHPLUS_TOKEN 均未填，本次不推送）"
+    if sckey:
+        push_ok, push_reason = push_pushplus(sckey, "每日自动化", checkin_line, buddy_line, overall_ok)
+    elif webhook:
         push_ok, push_reason = push_feishu(webhook, "每日自动化", checkin_line, buddy_line, overall_ok)
 
     result = {
@@ -454,13 +501,13 @@ def main():
     result_file = os.environ.get("WB_RESULT_FILE")
     if result_file:
         try:
-            push_line = ("✅ 已推送到飞书" if push_ok
+            push_line = ("✅ 已推送" if push_ok
                          else "❌ 推送失败：%s" % push_reason)
             with open(result_file, "w", encoding="utf-8") as f:
                 f.write("| 项目 | 结论 |\n| --- | --- |\n")
                 f.write("| 签到 | %s |\n" % checkin_line)
                 f.write("| 猫猫旅行 | %s |\n" % buddy_line)
-                f.write("| 飞书推送 | %s |\n" % push_line)
+                f.write("| 推送 | %s |\n" % push_line)
                 f.write("| 整体 | %s |\n" % ("成功（签到已达成）" if overall_ok else "失败（签到未达成）"))
         except OSError as e:
             log("结果文件写入失败：%s" % e)
